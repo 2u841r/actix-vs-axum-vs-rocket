@@ -1,8 +1,12 @@
+use rocket::config::LogLevel;
+use rocket::http::Status;
 use rocket::serde::json::Json;
-use rocket::{delete, get, post, routes, State};
+use rocket::{State, delete, get, post, routes};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(crate = "rocket::serde")]
@@ -21,7 +25,7 @@ struct CreateTodo {
 #[derive(Default)]
 struct AppState {
     todos: Mutex<HashMap<u64, Todo>>,
-    next_id: Mutex<u64>,
+    next_id: AtomicU64,
 }
 
 #[get("/health")]
@@ -38,10 +42,9 @@ fn list_todos(state: &State<AppState>) -> Json<Vec<Todo>> {
 
 #[post("/todos", data = "<body>")]
 fn create_todo(state: &State<AppState>, body: Json<CreateTodo>) -> Json<Todo> {
-    let mut next_id = state.next_id.lock().unwrap();
-    *next_id += 1;
-    let todo = Todo { id: *next_id, title: body.title.clone(), completed: false };
-    state.todos.lock().unwrap().insert(todo.id, todo.clone());
+    let id = state.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+    let todo = Todo { id, title: body.into_inner().title, completed: false };
+    state.todos.lock().unwrap().insert(id, todo.clone());
     Json(todo)
 }
 
@@ -51,16 +54,20 @@ fn get_todo(state: &State<AppState>, id: u64) -> Option<Json<Todo>> {
 }
 
 #[delete("/todos/<id>")]
-fn delete_todo(state: &State<AppState>, id: u64) {
+fn delete_todo(state: &State<AppState>, id: u64) -> Status {
     state.todos.lock().unwrap().remove(&id);
+    Status::NoContent
 }
 
 #[rocket::main]
+#[allow(clippy::result_large_err)] // rocket::Error is Rocket's own type
 async fn main() -> Result<(), rocket::Error> {
+    // Logging off so Rocket isn't penalized vs axum/actix (which log nothing).
     let config = rocket::Config {
         port: 3003,
-        address: std::net::IpAddr::V4(std::net::Ipv4Addr::new(0, 0, 0, 0)),
-        ..rocket::Config::debug_default()
+        address: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        log_level: LogLevel::Off,
+        ..rocket::Config::release_default()
     };
     println!("rocket listening on :3003");
     let _rocket = rocket::custom(config)
