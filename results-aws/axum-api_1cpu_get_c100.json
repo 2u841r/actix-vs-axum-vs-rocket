@@ -1,0 +1,2 @@
+{"summary": {"successRate": 1.0, "total": 10.003206561, "slowest": 0.005417776, "fastest": 6.9067e-05, "average": 0.00209084775463706, "requestsPerSec": 47793.17482695337, "totalData": 2191584150, "sizePerRequest": 4585, "sizePerSec": 219088163.0440821}, "latencyPercentiles": {"p10": 0.00200508, "p25": 0.002077521, "p50": 0.002121059, "p75": 0.002158841, "p90": 0.002223928, "p95": 0.002292204, "p99": 0.002405859, "p99.9": 0.002551929, "p99.99": 0.002965039}, "statusCodeDistribution": {"200": 477990}, "errorDistribution": {"aborted due to deadline": 95}}
+

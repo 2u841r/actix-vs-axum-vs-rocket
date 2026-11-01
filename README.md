@@ -1,23 +1,26 @@
 # rust-api-compare
 
-The same in-memory Todo REST API written in three Rust web frameworks (axum, actix-web, Rocket), benchmarked in Docker on a small server budget: **1 or 2 CPU cores and 1 GB of RAM**.
+The same in-memory Todo REST API written in three Rust web frameworks (axum, actix-web, Rocket), benchmarked in Docker on a small server budget: **1 or 2 CPU cores and 1 GB of RAM**. It was run twice: on a laptop over localhost, and on two AWS EC2 instances in Mumbai over a real network.
 
 ## TL;DR
 
 | 1 CPU, 1 GB RAM | actix-web | axum | Rocket |
 |---|---|---|---|
-| GET req/s (100 connections) | **67k** | 47k | 34k |
-| GET req/s (1000 connections) | **58k** | 45k | 31k |
-| GET p99 latency (1000 connections) | **19 ms** | 156 ms | 172 ms |
-| POST req/s (100 connections) | **124k** | 113k | 71k |
-| Idle RAM | 1.4 MB | **0.9 MB** | 1.0 MB |
+| GET req/s, 100 conn (laptop / AWS) | **67k** / **66k** | 47k / 48k | 34k / 40k |
+| GET req/s, 1000 conn (laptop / AWS) | **58k** / **64k** | 45k / 42k | 31k / 36k |
+| GET p99, 1000 conn (laptop / AWS) | **19 ms** / **16 ms** | 156 ms / 142 ms | 172 ms / 165 ms |
+| POST req/s, 100 conn (laptop / AWS) | **124k** / **171k** | 113k / 151k | 71k / 73k |
+| Idle RAM (laptop / AWS) | 1.4 / 2.1 MB | **0.9** / **1.7 MB** | 1.0 / 2.0 MB |
+
+AWS: server on a `c7i.xlarge`, load generator on a separate `c7i.2xlarge`, both spot instances in `ap-south-1` (Mumbai).
 
 - **actix-web** had the highest throughput and the most even latency in every test.
 - **axum** came second, about 70% of actix's GET throughput, with a low median but a long tail under heavy load.
 - **Rocket** came third, about half of actix's throughput, but it's still tens of thousands of requests per second on one core.
-- **RAM is not the limit.** Every server idled at about 1 MB and stayed under 50 MB with 1000 open connections.
+- **RAM is not the limit.** Every server idled at about 1 to 2 MB and stayed under 50 MB with 1000 open connections.
+- **AWS confirms the laptop ranking** for 1 CPU. On 2 CPUs, axum was unstable at 500+ connections: between runs it switched between about 44k and about 78k req/s.
 
-Full results are [below](#results).
+Full results are [below](#results-laptop), with the AWS run [after them](#results-aws-ec2-mumbai).
 
 ## The API (same on all three)
 
@@ -85,7 +88,31 @@ DURATION=30s MEMORY=512m CPU_CONFIGS="0" CONCURRENCY="100 1000" ./bench.sh
 
 Change `CPU_CONFIGS` and `OHA_CPUS` to match your CPU (`lscpu -e=CPU,CORE`).
 
-## Results
+### On AWS (two machines)
+
+`aws/` runs the same workload with the server and the load generator on separate EC2 instances, so requests cross a real network instead of localhost. Both instances are driven with SSM Run Command, so no SSH port is opened.
+
+| File | Role |
+|---|---|
+| `aws/user-data-server.sh` | Installs Docker and git, clones this repo, builds the three images |
+| `aws/user-data-load.sh` | Installs oha 1.16.0 |
+| `aws/ssm.sh` | Runs a shell command on an instance via SSM and prints its output |
+| `aws/bench-aws.sh` | Same steps as `bench.sh`, split across the two hosts |
+
+Setup used for the results below:
+
+- Region `ap-south-1` (Mumbai), AZ `ap-south-1b`, both instances in one cluster placement group
+- Server: `c7i.xlarge` spot (4 vCPU = 2 physical cores, Intel Xeon Sapphire Rapids, 8 GB), Amazon Linux 2023
+- Load generator: `c7i.2xlarge` spot (8 vCPU, 16 GB), Amazon Linux 2023
+- vCPUs 0/2 and 1/3 are hyperthread pairs, so the server is pinned to `0` (1 CPU) or `0,1` (2 CPUs) and vCPUs 2 and 3 stay idle
+- Instance profile with only `AmazonSSMManagedInstanceCore`, IMDSv2 required, encrypted gp3 root volume, and a security group that only allows ports 3001 to 3003 from itself
+
+```bash
+# after launching both instances with the user data above
+SRV=i-xxxx LOAD=i-yyyy ./aws/bench-aws.sh
+```
+
+## Results (laptop)
 
 Run on 2 November 2026. Machine: AMD Ryzen 5 8645HS (6 cores, 12 threads), Linux 6.14, Docker 29.3, Rust stable (`rust:1-bookworm`), oha 1.16.
 
@@ -133,6 +160,59 @@ Run on 2 November 2026. Machine: AMD Ryzen 5 8645HS (6 cores, 12 threads), Linux
 
 ### Caveats
 
-- These numbers come from a single run on a laptop, so expect ±5 to 10% from CPU boost and heat. Run it a few times before trusting small gaps.
-- The test runs over localhost, so real network latency is missing.
+- The laptop numbers come from a single run, so expect ±5 to 10% from CPU boost and heat. Run it a few times before trusting small gaps.
+- The laptop test runs over localhost, so real network latency is missing. The AWS run below covers that.
 - A real app with a database, auth and templates will be much slower, and its bottleneck is usually the database, not the framework.
+
+## Results (AWS EC2, Mumbai)
+
+Run on 2 November 2026. Server `c7i.xlarge`, load generator `c7i.2xlarge`, same AZ and cluster placement group, private IPs, oha 1.16. Raw JSON is in `results-aws/`.
+
+| CPU | Method | Conc | Framework | Req/s | p50 ms | p99 ms | Errors | Idle MB | Peak MB |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | GET | 50 | actix | 66,304 | 0.75 | 0.90 | 0 | 2.1 | 8.6 |
+| 1 | GET | 50 | axum | 48,185 | 1.06 | 1.35 | 0 | 1.7 | 9.3 |
+| 1 | GET | 50 | rocket | 40,724 | 1.26 | 1.74 | 0 | 2.0 | 9.4 |
+| 1 | GET | 100 | actix | 66,252 | 1.50 | 1.68 | 0 | 2.1 | 8.6 |
+| 1 | GET | 100 | axum | 47,784 | 2.12 | 2.41 | 0 | 1.7 | 9.3 |
+| 1 | GET | 100 | rocket | 40,390 | 2.57 | 3.28 | 0 | 2.0 | 9.5 |
+| 1 | GET | 500 | actix | 64,050 | 7.72 | 8.22 | 0 | 2.1 | 16.2 |
+| 1 | GET | 500 | axum | 44,012 | 5.27 | 56.87 | 0 | 1.7 | 19.2 |
+| 1 | GET | 500 | rocket | 36,693 | 5.83 | 71.22 | 0 | 2.0 | 20.7 |
+| 1 | GET | 1000 | actix | 63,885 | 15.41 | 16.27 | 0 | 2.1 | 28.5 |
+| 1 | GET | 1000 | axum | 42,090 | 5.54 | 141.76 | 0 | 1.7 | 36.4 |
+| 1 | GET | 1000 | rocket | 36,304 | 5.89 | 164.54 | 0 | 2.0 | 37.6 |
+| 1 | POST | 100 | actix | 171,394 | 0.57 | 0.72 | 0 | 2.1 | 179.3 |
+| 1 | POST | 100 | axum | 150,572 | 0.65 | 0.77 | 0 | 1.7 | 181.2 |
+| 1 | POST | 100 | rocket | 73,327 | 1.37 | 1.56 | 0 | 2.0 | 101.3 |
+| 2 | GET | 50 | actix | 110,608 | 0.45 | 0.53 | 0 | 3.3 | 8.8 |
+| 2 | GET | 50 | axum | 79,361 | 0.64 | 0.94 | 0 | 1.9 | 8.9 |
+| 2 | GET | 50 | rocket | 59,980 | 0.83 | 1.26 | 0 | 2.1 | 9.7 |
+| 2 | GET | 100 | actix | 111,959 | 0.88 | 1.04 | 0 | 3.3 | 8.8 |
+| 2 | GET | 100 | axum | 79,327 | 1.27 | 1.87 | 0 | 1.9 | 9.8 |
+| 2 | GET | 100 | rocket | 61,285 | 1.62 | 2.71 | 0 | 2.1 | 10.3 |
+| 2 | GET | 500 | actix | 112,697 | 4.38 | 4.91 | 0 | 3.3 | 15.6 |
+| 2 | GET | 500 | axum | 44,231 | 10.05 | 26.97 | 0 | 1.9 | 20.2 |
+| 2 | GET | 500 | rocket | 61,327 | 6.53 | 26.57 | 0 | 2.1 | 23.7 |
+| 2 | GET | 1000 | actix | 107,731 | 9.00 | 10.47 | 0 | 3.3 | 29.0 |
+| 2 | GET | 1000 | axum | 43,867 | 11.17 | 64.99 | 0 | 1.9 | 36.2 |
+| 2 | GET | 1000 | rocket | 58,774 | 6.83 | 75.44 | 0 | 2.1 | 43.1 |
+| 2 | POST | 100 | actix | 286,742 | 0.37 | 0.57 | 0 | 3.3 | 354.9 |
+| 2 | POST | 100 | axum | 228,708 | 0.43 | 0.79 | 0 | 1.9 | 359.1 |
+| 2 | POST | 100 | rocket | 113,680 | 0.88 | 1.32 | 0 | 2.1 | 180.3 |
+
+### Notes
+
+- **1 CPU matches the laptop.** actix 66k, axum 48k, Rocket 40k req/s at 100 connections. Rocket did about 20% better here than on the laptop, and the order is the same.
+- **POST is faster on AWS** (actix 171k vs 124k on the laptop), likely because the load generator has a whole machine to itself.
+- **axum on 2 CPUs is unstable at high connection counts.** In the main run it dropped to about 44k req/s at 500 and 1000 connections, below Rocket. Two re-runs (`results-aws/axum-2cpu-rerun1` and `rerun2`) gave:
+
+  | Run | c=100 | c=500 | c=1000 |
+  |---|---|---|---|
+  | main | 79,327 | 44,231 | 43,867 |
+  | rerun 1 | 80,642 | 76,913 | 43,217 |
+  | rerun 2 | 80,250 | 81,166 | 76,492 |
+
+  It lands at either about 44k or about 78k, not in between. actix and Rocket stayed within a few percent across connection counts. I haven't found the cause yet.
+- **No errors and no OOM kills** in any run.
+
