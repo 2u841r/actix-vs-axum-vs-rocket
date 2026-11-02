@@ -4,7 +4,7 @@ The same in-memory Todo REST API written in three Rust web frameworks (axum, act
 
 ## TL;DR
 
-| 1 CPU, 1 GB RAM | actix-web | axum | Rocket |
+| 1 CPU, 1 GB RAM | [actix-web](https://github.com/actix/actix-web) | [axum](https://github.com/tokio-rs/axum) | [Rocket](https://github.com/rwf2/Rocket) |
 |---|---|---|---|
 | GET req/s, 100 conn (laptop / AWS) | **67k** / **66k** | 47k / 48k | 34k / 40k |
 | GET req/s, 1000 conn (laptop / AWS) | **58k** / **64k** | 45k / 42k | 31k / 36k |
@@ -36,9 +36,9 @@ Full results are [below](#results-laptop), with the AWS run [after them](#result
 
 | Project | Framework | Port |
 |---|---|---|
-| `axum-api` | axum 0.8 + tokio | 3001 |
-| `actix-api` | actix-web 4 | 3002 |
-| `rocket-api` | Rocket 0.5 | 3003 |
+| `axum-api` | [axum 0.8 + tokio](https://github.com/tokio-rs/axum) | 3001 |
+| `actix-api` | [actix-web 4](https://github.com/actix/actix-web) | 3002 |
+| `rocket-api` | [Rocket 0.5](https://github.com/rwf2/Rocket) | 3003 |
 
 To keep the comparison fair, all three:
 
