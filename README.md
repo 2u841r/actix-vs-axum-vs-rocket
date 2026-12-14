@@ -1,26 +1,28 @@
 # rust-api-compare
 
-The same in-memory Todo REST API written in three Rust web frameworks (axum, actix-web, Rocket), benchmarked in Docker on a small server budget: **1 or 2 CPU cores and 1 GB of RAM**. It was run twice: on a laptop over localhost, and on two AWS EC2 instances in Mumbai over a real network.
+The same in-memory Todo REST API written in three Rust web frameworks (axum, actix-web, Rocket), benchmarked in Docker on a small server budget: **1 or 2 CPU cores and 1 GB of RAM**. It was run three times: on a laptop over localhost, on an AWS `c7i.xlarge` in Mumbai over a real network, and on a `t4g.micro` (2 Graviton2 cores, 1 GB of RAM in total) in Mumbai.
 
 ## TL;DR
 
 | 1 CPU, 1 GB RAM | [actix-web](https://github.com/actix/actix-web) | [axum](https://github.com/tokio-rs/axum) | [Rocket](https://github.com/rwf2/Rocket) |
 |---|---|---|---|
-| GET req/s, 100 conn (laptop / AWS) | **67k** / **66k** | 47k / 48k | 34k / 40k |
-| GET req/s, 1000 conn (laptop / AWS) | **58k** / **64k** | 45k / 42k | 31k / 36k |
-| GET p99, 1000 conn (laptop / AWS) | **19 ms** / **16 ms** | 156 ms / 142 ms | 172 ms / 165 ms |
-| POST req/s, 100 conn (laptop / AWS) | **124k** / **171k** | 113k / 151k | 71k / 73k |
-| Idle RAM (laptop / AWS) | 1.4 / 2.1 MB | **0.9** / **1.7 MB** | 1.0 / 2.0 MB |
+| GET req/s, 100 conn (laptop / c7i / t4g) | **67k** / **66k** / **30k** | 47k / 48k / 28k | 34k / 40k / 16k |
+| GET req/s, 1000 conn (laptop / c7i / t4g) | **58k** / **64k** / **28k** | 45k / 42k / 24k | 31k / 36k / 13k |
+| GET p99, 1000 conn (laptop / c7i / t4g) | **19** / **16** / **39 ms** | 156 / 142 / 148 ms | 172 / 165 / 303 ms |
+| POST req/s, 100 conn (laptop / c7i / t4g) | **124k** / **171k** / **64k** | 113k / 151k / 56k | 71k / 73k / 28k |
+| Idle RAM (laptop / c7i / t4g) | 1.4 / 2.1 / 4.4 MB | **0.9** / **1.7** / 4.6 MB | 1.0 / 2.0 / **1.4** MB |
 
-AWS: server on a `c7i.xlarge`, load generator on a separate `c7i.2xlarge`, both spot instances in `ap-south-1` (Mumbai).
+- c7i: server on a `c7i.xlarge` (Intel), load generator on a separate `c7i.2xlarge`, both spot instances in `ap-south-1` (Mumbai).
+- t4g: server on a `t4g.micro` (Graviton2, Arm, 1 GB in total), load generator on a separate `c7i.xlarge`, same region.
 
 - **actix-web** had the highest throughput and the most even latency in every test.
 - **axum** came second, about 70% of actix's GET throughput, with a low median but a long tail under heavy load.
 - **Rocket** came third, about half of actix's throughput, but it's still tens of thousands of requests per second on one core.
-- **RAM is not the limit.** Every server idled at about 1 to 2 MB and stayed under 50 MB with 1000 open connections.
+- **RAM is not the limit.** Every server idled at about 1 to 5 MB and stayed under 50 MB with 1000 open connections.
 - **AWS confirms the laptop ranking** for 1 CPU. On 2 CPUs, axum was unstable at 500+ connections: between runs it switched between about 44k and about 78k req/s.
+- **On a t4g.micro** one core does about half of a c7i core. The ranking holds, but axum comes within 8% of actix, and Rocket falls to about half of axum and barely scales from 1 to 2 cores.
 
-Full results are [below](#results-laptop), with the AWS run [after them](#results-aws-ec2-mumbai).
+Full results are [below](#results-laptop), with the AWS runs [on c7i](#results-aws-ec2-mumbai) and [on t4g.micro](#results-aws-t4gmicro-mumbai) after them.
 
 ## The API (same on all three)
 
@@ -95,6 +97,7 @@ Change `CPU_CONFIGS` and `OHA_CPUS` to match your CPU (`lscpu -e=CPU,CORE`).
 | File | Role |
 |---|---|
 | `aws/user-data-server.sh` | Installs Docker and git, clones this repo, builds the three images |
+| `aws/user-data-server-t4g.sh` | Same, for a 1 GB `t4g.micro`: adds a 4 GB swapfile for the build, then removes it before benchmarking |
 | `aws/user-data-load.sh` | Installs oha 1.16.0 |
 | `aws/ssm.sh` | Runs a shell command on an instance via SSM and prints its output |
 | `aws/bench-aws.sh` | Same steps as `bench.sh`, split across the two hosts |
@@ -110,6 +113,17 @@ Setup used for the results below:
 ```bash
 # after launching both instances with the user data above
 SRV=i-xxxx LOAD=i-yyyy ./aws/bench-aws.sh
+```
+
+Setup for the `t4g.micro` run:
+
+- Region `ap-south-1` (Mumbai), AZ `ap-south-1c` (the other two AZs had no `t4g.micro` capacity), no placement group
+- Server: `t4g.micro` on-demand (2 vCPU = 2 Graviton2 cores, no hyperthreads, 1 GB in total), Amazon Linux 2023 arm64, **unlimited CPU credit mode**, built with `aws/user-data-server-t4g.sh`
+- Load generator: `c7i.xlarge` on-demand (4 vCPU, 8 GB), Amazon Linux 2023
+- Same instance profile, IMDSv2, encrypted gp3 volumes and security group rules as above
+
+```bash
+SRV=i-xxxx LOAD=i-yyyy OUT=../results-aws-t4g ./aws/bench-aws.sh
 ```
 
 ## Results (laptop)
@@ -216,3 +230,49 @@ Run on 2 November 2026. Server `c7i.xlarge`, load generator `c7i.2xlarge`, same 
   It lands at either about 44k or about 78k, not in between. actix and Rocket stayed within a few percent across connection counts. I haven't found the cause yet.
 - **No errors and no OOM kills** in any run.
 
+## Results (AWS t4g.micro, Mumbai)
+
+Run on 14 December 2026. Server `t4g.micro` (Graviton2, 2 cores, 1 GB in total), load generator `c7i.xlarge`, same AZ, private IPs, oha 1.16. Raw JSON is in `results-aws-t4g/`.
+
+| CPU | Method | Conc | Framework | Req/s | p50 ms | p99 ms | Errors | Idle MB | Peak MB |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | GET | 50 | actix | 26,351 | 1.91 | 2.29 | 0 | 4.4 | 10.5 |
+| 1 | GET | 50 | axum | 24,144 | 1.86 | 3.39 | 0 | 4.6 | 10.6 |
+| 1 | GET | 50 | rocket | 17,200 | 3.02 | 4.20 | 0 | 1.4 | 8.7 |
+| 1 | GET | 100 | actix | 29,880 | 3.31 | 4.11 | 0 | 4.4 | 10.7 |
+| 1 | GET | 100 | axum | 27,641 | 3.64 | 4.29 | 0 | 4.6 | 10.7 |
+| 1 | GET | 100 | rocket | 15,753 | 6.48 | 8.74 | 0 | 1.4 | 9.1 |
+| 1 | GET | 500 | actix | 28,166 | 17.51 | 20.68 | 0 | 4.4 | 18.3 |
+| 1 | GET | 500 | axum | 24,753 | 12.34 | 45.24 | 0 | 4.6 | 18.8 |
+| 1 | GET | 500 | rocket | 14,134 | 17.88 | 117.95 | 0 | 1.4 | 20.3 |
+| 1 | GET | 1000 | actix | 27,974 | 35.00 | 39.15 | 0 | 4.4 | 30.9 |
+| 1 | GET | 1000 | axum | 23,615 | 11.50 | 147.78 | 0 | 4.6 | 33.1 |
+| 1 | GET | 1000 | rocket | 13,491 | 18.96 | 302.96 | 0 | 1.4 | 37.0 |
+| 1 | POST | 100 | actix | 64,161 | 1.38 | 2.59 | 0 | 4.4 | 94.4 |
+| 1 | POST | 100 | axum | 56,244 | 1.68 | 4.03 | 0 | 4.6 | 99.3 |
+| 1 | POST | 100 | rocket | 27,628 | 3.63 | 4.72 | 0 | 1.4 | 64.0 |
+| 2 | GET | 50 | actix | 49,824 | 1.00 | 1.36 | 0 | 3.8 | 9.7 |
+| 2 | GET | 50 | axum | 41,136 | 1.23 | 1.82 | 0 | 1.2 | 7.3 |
+| 2 | GET | 50 | rocket | 26,313 | 1.86 | 3.00 | 0 | 1.6 | 9.4 |
+| 2 | GET | 100 | actix | 49,780 | 1.98 | 2.74 | 0 | 3.8 | 10.0 |
+| 2 | GET | 100 | axum | 41,911 | 2.39 | 3.69 | 0 | 1.2 | 7.7 |
+| 2 | GET | 100 | rocket | 20,614 | 4.84 | 8.06 | 0 | 1.6 | 9.4 |
+| 2 | GET | 500 | actix | 46,334 | 10.64 | 13.29 | 0 | 3.8 | 17.2 |
+| 2 | GET | 500 | axum | 40,831 | 11.45 | 22.14 | 0 | 1.2 | 16.6 |
+| 2 | GET | 500 | rocket | 17,480 | 27.32 | 55.41 | 0 | 1.6 | 22.5 |
+| 2 | GET | 1000 | actix | 46,245 | 21.18 | 29.44 | 0 | 3.8 | 30.3 |
+| 2 | GET | 1000 | axum | 37,732 | 23.47 | 46.34 | 0 | 1.2 | 31.3 |
+| 2 | GET | 1000 | rocket | 16,190 | 62.14 | 132.90 | 0 | 1.6 | 42.1 |
+| 2 | POST | 100 | actix | 125,909 | 0.83 | 1.28 | 0 | 3.8 | 181.3 |
+| 2 | POST | 100 | axum | 97,524 | 1.00 | 1.89 | 0 | 1.2 | 183.1 |
+| 2 | POST | 100 | rocket | 46,024 | 2.16 | 3.35 | 0 | 1.6 | 103.2 |
+
+### Notes
+
+- **One Graviton2 core does about half of a c7i core.** At 100 connections on 1 CPU: actix 30k vs 66k, axum 28k vs 48k, Rocket 16k vs 40k.
+- **axum is close to actix here.** On 1 CPU it is 8% behind at 100 connections (it was 28% behind on c7i). actix still has the tighter tail: 39 ms p99 at 1000 connections vs 148 ms.
+- **Rocket scales poorly on this box.** From 1 to 2 CPUs at 1000 connections it goes from 13.5k to 16.2k, while actix goes from 28k to 46k. With only 2 cores, the kernel, Docker and network interrupts share both cores with the server; that may hurt Rocket most, but it is not confirmed.
+- **No axum instability on 2 CPUs** in this run (41.9k, 40.8k, 37.7k at 100, 500, 1000 connections). It is a single run.
+- **CPU credits:** the credit balance was 0 for the whole run (unlimited instances start with none) and about 16 surplus credits were spent, roughly $0.01. In standard credit mode this benchmark would be throttled to the 10% baseline.
+- **Network:** the load generator peaked around 16% CPU (CloudWatch, 5 minute periods). On the server, `ethtool -S ens5` showed `bw_out_allowance_exceeded: 0`, `bw_in_allowance_exceeded: 6834` and `pps_allowance_exceeded: 1636`, so inbound brushed against the instance's network limit, which may have trimmed the high connection runs slightly.
+- **No errors and no OOM kills** in any run.
